@@ -47,10 +47,10 @@ index e82877b..bb06d6d 100644
      use super::{Mode, Pixel};
 diff --git a/src/camera/windows_arm64.rs b/src/camera/windows_arm64.rs
 new file mode 100644
-index 0000000..3f4335d
+index 0000000..02249a9
 --- /dev/null
 +++ b/src/camera/windows_arm64.rs
-@@ -0,0 +1,464 @@
+@@ -0,0 +1,524 @@
 +//! Media Foundation capture on Windows ARM64. Samples stay on the camera
 +//! thread and locked memory never outlives its buffer.
 +
@@ -294,6 +294,22 @@ index 0000000..3f4335d
 +    reported_bad_layout: bool,
 +}
 +
++fn stable_mode(device_name: &str, chosen: Mode, modes: &[Mode]) -> Mode {
++    // On the Yoga Slim 7 14Q8X9, the Qualcomm source periodically shifts
++    // chroma in its 30 fps NV12 modes. The same resolutions at 15 fps do
++    // not show the shift in raw Media Foundation samples.
++    if device_name.trim().eq_ignore_ascii_case("QC Front Camera")
++        && chosen.pixel == Pixel::Nv12
++        && chosen.fps == 30
++    {
++        let slower = Mode { fps: 15, ..chosen };
++        if modes.contains(&slower) {
++            return slower;
++        }
++    }
++    chosen
++}
++
 +impl Camera {
 +    pub fn open(id: &str, budget: (usize, usize), fps: u32) -> Result<Self, String> {
 +        Self::open_media(id, budget, fps).map_err(|error| format!("Windows camera: {error}"))
@@ -309,6 +325,8 @@ index 0000000..3f4335d
 +                    == Some(id)
 +            })
 +            .ok_or_else(|| anyhow::anyhow!("camera is no longer available"))?;
++        let device_name =
++            device_string(&device, &MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME).unwrap_or_default();
 +        // SAFETY: the device, source and reader live on this initialized thread.
 +        let (reader, format) = unsafe {
 +            let source: IMFMediaSource = device.ActivateObject()?;
@@ -336,11 +354,22 @@ index 0000000..3f4335d
 +                }
 +            }
 +            let modes: Vec<_> = native.iter().map(|(mode, _)| *mode).collect();
-+            if let Some(chosen) = super::choose_mode(&modes, budget, fps)
-+                && let Some((_, media_type)) = native.iter().find(|(mode, _)| *mode == chosen)
-+                && let Err(error) = reader.SetCurrentMediaType(VIDEO, None, media_type)
-+            {
-+                log::warn!("[CALL] Windows camera kept its default mode: {error}");
++            if let Some(chosen) = super::choose_mode(&modes, budget, fps) {
++                let preferred = stable_mode(&device_name, chosen, &modes);
++                for candidate in std::iter::once(preferred)
++                    .chain((preferred != chosen).then_some(chosen))
++                {
++                    let Some((_, media_type)) = native.iter().find(|(mode, _)| *mode == candidate)
++                    else {
++                        continue;
++                    };
++                    match reader.SetCurrentMediaType(VIDEO, None, media_type) {
++                        Ok(()) => break,
++                        Err(error) => {
++                            log::warn!("[CALL] Windows camera refused {candidate:?}: {error}");
++                        }
++                    }
++                }
 +            }
 +            let format = Format::from_media_type(&reader.GetCurrentMediaType(VIDEO)?)
 +                .ok_or_else(|| anyhow::anyhow!("camera did not offer a supported pixel format"))?;
@@ -472,6 +501,37 @@ index 0000000..3f4335d
 +#[cfg(test)]
 +mod tests {
 +    use super::*;
++
++    #[test]
++    fn qualcomm_front_camera_uses_15_fps_at_the_same_resolution() {
++        let fast = Mode {
++            width: 1280,
++            height: 720,
++            fps: 30,
++            pixel: Pixel::Nv12,
++        };
++        let slow = Mode { fps: 15, ..fast };
++        assert_eq!(stable_mode("QC Front Camera", fast, &[fast, slow]), slow);
++        assert_eq!(stable_mode("USB Camera", fast, &[fast, slow]), fast);
++    }
++
++    #[test]
++    fn qualcomm_workaround_keeps_original_mode_without_an_exact_alternative() {
++        let fast = Mode {
++            width: 1280,
++            height: 720,
++            fps: 30,
++            pixel: Pixel::Nv12,
++        };
++        let smaller = Mode {
++            width: 640,
++            height: 360,
++            fps: 15,
++            ..fast
++        };
++        let yuyv = Mode { pixel: Pixel::Yuyv, fps: 15, ..fast };
++        assert_eq!(stable_mode("QC Front Camera", fast, &[fast, smaller, yuyv]), fast);
++    }
 +
 +    #[test]
 +    fn padded_nv12_retains_both_chroma_rows() {
