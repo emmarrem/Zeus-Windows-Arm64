@@ -15,7 +15,7 @@ on:
       - .github/workflows/windows-arm64-release.yml
       - packaging/windows/arm64-call-media.patch
       - packaging/windows/arm64-runtime.patch
-      - packaging/windows/arm64-updates.patch
+      - packaging/windows/configure-arm64-updater.ps1
       - assets/zeus-arm64-update-public-key.hex
 
 permissions:
@@ -94,16 +94,15 @@ jobs:
             assets/zeus-arm64-update-public-key.hex
             packaging/windows/arm64-call-media.patch
             packaging/windows/arm64-runtime.patch
-            packaging/windows/arm64-updates.patch
+            packaging/windows/configure-arm64-updater.ps1
           sparse-checkout-cone-mode: false
 
       - name: Apply the Windows ARM64 runtime and update changes
         run: |
           git apply --ignore-space-change fork-release/packaging/windows/arm64-runtime.patch `
-            fork-release/packaging/windows/arm64-call-media.patch `
-            fork-release/packaging/windows/arm64-updates.patch
+            fork-release/packaging/windows/arm64-call-media.patch
           if ($LASTEXITCODE -ne 0) { throw "The ARM64 patches could not be applied to upstream $env:TAG" }
-          Copy-Item -LiteralPath "fork-release/$env:UPDATE_KEY" -Destination $env:UPDATE_KEY
+          & ./fork-release/packaging/windows/configure-arm64-updater.ps1 -Source $PWD.Path -PublicKey "fork-release/$env:UPDATE_KEY"
 
       - name: Build Zeus with the native ARM64 toolchain
         run: |
@@ -127,6 +126,9 @@ jobs:
           }
           cargo test --locked --profile $env:BUILD_PROFILE --features demo,eframe/wgpu `
             --target $env:TARGET --lib camera::backend::tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked --profile $env:BUILD_PROFILE --features demo,eframe/wgpu `
+            --target $env:TARGET --lib updates::tests::update_config_is_valid
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo build --locked --profile $env:BUILD_PROFILE --features demo,eframe/wgpu --target $env:TARGET
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
